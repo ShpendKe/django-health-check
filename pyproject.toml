@@ -31,8 +31,8 @@ dynamic = [
 ]
 dependencies = [
   "django>=6",
-  "dnspython>=2",
   "httpx>=0.27",
+  "py-health-check",
 ]
 [[project.authors]]
 name = "Kristian Ollegaard"
@@ -42,14 +42,14 @@ email = "kristian@oellegaard.com"
 name = "Johannes Maron"
 email = "johannes@maron.family"
 [project.optional-dependencies]
-atlassian = []
-celery = [ "celery>=5" ]
+atlassian = [ "py-health-check[atlassian]" ]
+celery = [ "py-health-check[celery]" ]
 crontask = [ "django-crontask[redis]>=2", "redis>=5.0.1" ]
-kafka = [ "confluent-kafka>=2" ]
-psutil = [ "psutil>=7.2" ]
-rabbitmq = [ "aio-pika>=9" ]
-redis = [ "redis>=5.0.1" ]
-rss = [ "feedparser>=6" ]
+kafka = [ "py-health-check[kafka]" ]
+psutil = [ "py-health-check[psutil]" ]
+rabbitmq = [ "py-health-check[rabbitmq]" ]
+redis = [ "py-health-check[redis]" ]
+rss = [ "py-health-check[rss]" ]
 threadmill = [ "threadmill[redis]>=0.9" ]
 [project.urls]
 Changelog = "https://github.com/codingjoe/django-health-check/releases"
@@ -97,6 +97,10 @@ override-dependencies = [
   "django-crontask[redis]>=2.0.0",
   "threadmill[redis]>=0.9.0",
 ]
+
+[tool.uv.sources]
+# Not on PyPI yet. Switch to a version pin once py-health-check is published.
+py-health-check = { git = "https://github.com/ShpendKe/py-health-check", branch = "main" }
 
 [tool.djlint]
 profile = "django"

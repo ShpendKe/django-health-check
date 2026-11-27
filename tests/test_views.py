@@ -1003,7 +1003,7 @@ class TestHealthCheckView:
         """OpenMetrics never expose the RabbitMQ credentials."""
         pytest.importorskip("aio_pika")
         with mock.patch(
-            "health_check.contrib.rabbitmq.aio_pika.connect_robust"
+            "py_health_check.contrib.rabbitmq.aio_pika.connect_robust"
         ) as mock_connect:
             mock_connect.return_value = mock.AsyncMock()
             response = await health_check_view(
