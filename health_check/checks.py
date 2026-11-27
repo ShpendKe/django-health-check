@@ -8,7 +8,6 @@ import typing
 import uuid
 
 import django
-import httpx
 from django import db
 from django.conf import settings
 from django.core.cache import CacheKeyWarning, caches
@@ -29,11 +28,10 @@ from django.db import connections
 from django.db.models import Expression
 from django.utils.connection import ConnectionDoesNotExist
 from py_health_check.dns import DNS  # noqa: F401 (re-exported)
+from py_health_check.remote import RemoteCheck  # noqa: F401 (re-exported)
 
 from health_check.base import HealthCheck
 from health_check.exceptions import (
-    RemoteServiceReturnedUnexpectedResultError,
-    RemoteServiceUnavailableError,
     ServiceReturnedUnexpectedResult,
     ServiceUnavailable,
 )
@@ -202,66 +200,6 @@ class Mail(HealthCheck):
         finally:
             connection.close()
         logger.debug("Connection established. Mail backend %r is healthy.", connection)
-
-
-@dataclasses.dataclass
-class RemoteCheck(HealthCheck):
-    """
-    Check a remote django-health-check endpoint.
-
-    Report every non-2xx response as a single error.
-
-    Args:
-        url: Absolute URL of the remote health check.
-        auth_token: Bearer token for an authenticated remote health check.
-        label: Label that replaces the URL in the check representation.
-        timeout: Request timeout.
-
-    """
-
-    url: str = dataclasses.field(repr=False)
-    auth_token: str | None = dataclasses.field(default=None, repr=False)
-    label: str | None = None
-    timeout: datetime.timedelta = dataclasses.field(
-        default=datetime.timedelta(seconds=10), repr=False
-    )
-
-    def __repr__(self) -> str:
-        match self.label:
-            case None:
-                return f"{type(self).__name__}(url={self.url!r})"
-            case label:
-                return f"{type(self).__name__}(label={label!r})"
-
-    async def run(self) -> None:
-        headers = {
-            "Accept": "application/json",
-            "User-Agent": "django-health-check",
-        }
-        if token := self.auth_token:
-            headers["Authorization"] = f"Bearer {token}"
-
-        async with httpx.AsyncClient(
-            headers=headers,
-            timeout=self.timeout.total_seconds(),
-            follow_redirects=True,
-        ) as client:
-            try:
-                response = await client.get(self.url)
-            except httpx.TimeoutException as e:
-                msg = "Request timed out"
-                raise ServiceUnavailable(msg) from e
-            except httpx.RequestError as e:
-                msg = f"Failed to reach URL: {e}"
-                raise ServiceUnavailable(msg) from e
-
-        match response.status_code // 100:
-            case 2:
-                return
-            case 5:
-                raise RemoteServiceUnavailableError(response)
-            case _:
-                raise RemoteServiceReturnedUnexpectedResultError(response.status_code)
 
 
 @dataclasses.dataclass

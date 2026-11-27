@@ -1,11 +1,7 @@
-import asyncio
 import base64
 import contextlib
 import datetime
 import hashlib
-import logging
-import re
-import timeit
 import typing
 from concurrent.futures import Executor
 from importlib.resources import files
@@ -22,83 +18,9 @@ from django.utils.module_loading import import_string
 from django.views.decorators.csp import csp_override
 from django.views.generic import TemplateView
 
-from health_check.base import HealthCheck, HealthCheckResult
-from health_check.exceptions import HealthCheckError
+from py_health_check.report import MediaType, negotiate, run_checks  # noqa: F401 (MediaType re-exported)
 
-logger = logging.getLogger("health_check")
-
-
-class MediaType:
-    """
-    Sortable object representing HTTP's accept header.
-
-    See also: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Accept
-    """
-
-    pattern = re.compile(
-        r"""
-          ^
-          (?P<mime_type>
-            (\w+|\*)                      # Media type, or wildcard
-            /
-            ([\w\d\-+.]+|\*)              # subtype, or wildcard
-          )
-          (
-            \s*;\s*                       # parameter separator with optional whitespace
-            q=                            # q is expected to be the first parameter, by RFC2616
-            (?P<weight>
-              1([.]0{1,3})?               # 1 with up to three digits of precision
-              |
-              0([.]\d{1,3})?              # 0.000 to 0.999 with optional precision
-            )
-          )?
-          (
-            \s*;\s*                       # parameter separator with optional whitespace
-            [-!#$%&'*+.^_`|~0-9a-zA-Z]+   # any token from legal characters
-            =
-            [-!#$%&'*+.^_`|~0-9a-zA-Z]+   # any value from legal characters
-          )*
-          $
-        """,
-        re.VERBOSE,
-    )
-
-    def __init__(self, mime_type, weight=1.0):
-        self.mime_type = mime_type
-        self.weight = float(weight)
-
-    @classmethod
-    def from_string(cls, value):
-        """Return single instance parsed from the given Accept-header string."""
-        match = cls.pattern.search(value)
-        if match is None:
-            msg = f'"{value}" is not a valid media type'
-            raise ValueError(msg)
-        return cls(match.group("mime_type"), float(match.group("weight") or 1))
-
-    @classmethod
-    def parse_header(cls, value="*/*"):
-        """Parse HTTP accept header and return instances sorted by weight."""
-        yield from sorted(
-            (
-                cls.from_string(token.strip())
-                for token in value.split(",")
-                if token.strip()
-            ),
-            reverse=True,
-        )
-
-    def __str__(self):
-        return f"{self.mime_type}; q={self.weight}"
-
-    def __repr__(self):
-        return f"{type(self).__name__}: {self.__str__()}"
-
-    def __eq__(self, other):
-        return self.weight == other.weight and self.mime_type == other.mime_type
-
-    def __lt__(self, other):
-        return self.weight.__lt__(other.weight)
+from health_check.base import HealthCheck
 
 
 class HealthCheckView(TemplateView):
@@ -106,6 +28,20 @@ class HealthCheckView(TemplateView):
 
     template_name = "health_check/index.html"
     feed_author = "Django Health Check"
+
+    accept_formats: typing.Mapping[str, str] = {
+        "text/plain": "text",
+        "text/html": "html",
+        "application/xhtml+xml": "html",
+        "text/*": "html",
+        "*/*": "html",
+        "application/json": "json",
+        "application/*": "json",
+        "application/atom+xml": "atom",
+        "application/rss+xml": "rss",
+        "application/openmetrics-text": "openmetrics",
+    }
+    """Media types from the Accept header mapped to the response format."""
 
     max_age: datetime.timedelta = datetime.timedelta(0)
     """Longest time a shared cache may reuse a response.
@@ -189,11 +125,9 @@ class HealthCheckView(TemplateView):
 
     async def get(self, request, *args, **kwargs):
         with self.get_executor() as executor:
-            self.results = await asyncio.gather(
-                *(self.get_check_result(check, executor) for check in self.get_checks())
-            )
-        has_errors = any(result.error for result in self.results)
-        status_code = 500 if has_errors else 200
+            self.report = await run_checks(self.get_checks(), executor)
+        self.results = self.report.results
+        status_code = self.report.status_code
 
         response = self.render_for_format(request.GET.get("format"), status_code)
         if response is None:
@@ -219,45 +153,24 @@ class HealthCheckView(TemplateView):
 
     def render_for_accept_header(self, accept_header, status_code, **kwargs):
         """Return the response matching the Accept header, defaulting to 406."""
-        for media in MediaType.parse_header(accept_header):
-            match media.mime_type:
-                case "text/plain":
-                    return self.render_to_response_text(status_code)
-                case "text/html" | "application/xhtml+xml" | "text/*" | "*/*":
-                    context = self.get_context_data(**kwargs)
-                    return self.render_to_response(context, status=status_code)
-                case "application/json" | "application/*":
-                    return self.render_to_response_json(status_code)
-                case "application/atom+xml":
-                    return self.render_to_response_atom()
-                case "application/rss+xml":
-                    return self.render_to_response_rss()
-                case "application/openmetrics-text":
-                    return self.render_to_response_openmetrics()
+        match negotiate(accept_header, self.accept_formats):
+            case "text":
+                return self.render_to_response_text(status_code)
+            case "html":
+                context = self.get_context_data(**kwargs)
+                return self.render_to_response(context, status=status_code)
+            case "json":
+                return self.render_to_response_json(status_code)
+            case "atom":
+                return self.render_to_response_atom()
+            case "rss":
+                return self.render_to_response_rss()
+            case "openmetrics":
+                return self.render_to_response_openmetrics()
         return http.HttpResponse(
             "Not Acceptable: Supported content types: text/plain, text/html, application/json, application/atom+xml, application/rss+xml, application/openmetrics-text",
             status=406,
             content_type="text/plain",
-        )
-
-    @staticmethod
-    async def get_check_result(
-        check: HealthCheck, executor: Executor | None
-    ) -> HealthCheckResult:
-        """Return one check's outcome, reporting an escaping exception as a failure."""
-        start = timeit.default_timer()
-        try:
-            return await check.get_result(executor)
-        except HealthCheckError as exception:
-            logger.warning("Health check %r failed", check, exc_info=exception)
-            error = exception
-        except Exception:
-            logger.exception("Unexpected exception during health check")
-            error = HealthCheckError("unknown error")
-        return HealthCheckResult(
-            check=check,
-            error=error,
-            time_taken=timeit.default_timer() - start,
         )
 
     def get_context_data(self, **kwargs):
@@ -288,22 +201,12 @@ class HealthCheckView(TemplateView):
 
     def render_to_response_json(self, status):
         """Return JSON response with health check results."""
-        return http.JsonResponse(
-            {
-                repr(result.check): "OK" if not result.error else str(result.error)
-                for result in self.results
-            },
-            status=status,
-        )
+        return http.JsonResponse(self.report.to_dict(), status=status)
 
     def render_to_response_text(self, status):
         """Return a plain text response with health check results."""
-        lines = (
-            f"{repr(result.check)}: {'OK' if not result.error else str(result.error)}"
-            for result in self.results
-        )
         return http.HttpResponse(
-            "\n".join(lines) + "\n",
+            self.report.to_text(),
             content_type="text/plain; charset=utf-8",
             status=status,
         )
@@ -316,61 +219,10 @@ class HealthCheckView(TemplateView):
         """Return RSS 2.0 feed response with health check results."""
         return self._render_feed(Rss201rev2Feed)
 
-    @staticmethod
-    def abnf_escape(value):
-        r"""
-        Escape ABNF OpenMetic labels according to RFC 5234 and RFC7405.
-
-        Escapes backslashes, double quotes, and newlines as required by the spec:
-        - Backslash (\) -> \\
-        - Double quote (") -> \"
-        - Line feed (\n) -> \n
-        """
-        return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-
-    @staticmethod
-    def abnf_dumps(o: dict[str, str]):
-        """Return ABNF OpenMetic labels as a string suitable for use in a metric name."""
-        return ",".join(
-            f'{key}="{HealthCheckView.abnf_escape(value)}"' for key, value in o.items()
-        )
-
     def render_to_response_openmetrics(self):
         """Return OpenMetrics response with health check results."""
-        lines = [
-            "# HELP django_health_check_status Health check status (1 = healthy, 0 = unhealthy)",
-            "# TYPE django_health_check_status gauge",
-        ]
-        has_errors: bool = False
-
-        # Add status metrics for each check
-        for result in self.results:
-            has_errors |= bool(result.error)
-            lines.append(
-                f"django_health_check_status{{{self.abnf_dumps(result.check.labels)}}} {not result.error:d}"
-            )
-
-        # Add response time metrics
-        lines += [
-            "# HELP django_health_check_response_time_seconds Health check response time in seconds",
-            "# TYPE django_health_check_response_time_seconds gauge",
-        ]
-
-        for result in self.results:
-            lines.append(
-                f"django_health_check_response_time_seconds{{{self.abnf_dumps(result.check.labels)}}} {result.time_taken:.6f}"
-            )
-
-        # Add overall health status
-        lines += [
-            "# HELP django_health_check_overall_status Overall health check status (1 = all healthy, 0 = at least one unhealthy)",
-            "# TYPE django_health_check_overall_status gauge",
-            f"django_health_check_overall_status {not has_errors:d}",
-            "# EOF",
-        ]
-
         return http.HttpResponse(
-            "\n".join(lines) + "\n",
+            self.report.to_openmetrics(prefix="django_health_check"),
             content_type="application/openmetrics-text; version=1.0.0; charset=utf-8",
             status=200,  # Prometheus expects 200 even if checks fail
         )

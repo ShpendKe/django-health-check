@@ -32,11 +32,22 @@ def test_module__reexports_core_objects(module):
         assert getattr(django_module, name) is getattr(core_module, name), name
 
 
-def test_dns__reexports_core_check():
-    """The DNS check comes from py_health_check."""
+def test_checks__reexport_core_checks():
+    """The DNS and RemoteCheck checks come from py_health_check."""
     from py_health_check.dns import DNS
+    from py_health_check.remote import RemoteCheck
 
     assert health_check.DNS is DNS
+    assert health_check.RemoteCheck is RemoteCheck
+
+
+def test_views__media_type_from_core():
+    """MediaType stays importable from health_check.views."""
+    from py_health_check.report import MediaType
+
+    from health_check.views import MediaType as ViewMediaType
+
+    assert ViewMediaType is MediaType
 
 
 def test_health_check__subclass_of_core_base():

@@ -18,7 +18,7 @@ from health_check.exceptions import (
     ServiceWarning,
     StatusPageWarning,
 )
-from health_check.views import HealthCheckView, MediaType
+from health_check.views import HealthCheckView
 
 
 class SuccessBackend(HealthCheck):
@@ -33,94 +33,6 @@ class FailingBackend(HealthCheck):
 
     async def run(self):
         raise HealthCheckError("Failed")
-
-
-class TestMediaType:
-    def test_lt__equal_weight(self):
-        """Equal weights do not satisfy less-than comparison."""
-        assert not MediaType("*/*") < MediaType("*/*")
-        assert not MediaType("*/*") < MediaType("*/*", 0.9)
-
-    def test_lt__lesser_weight(self):
-        """Lesser weight satisfies less-than comparison."""
-        assert MediaType("*/*", 0.9) < MediaType("*/*")
-
-    def test_str__default_weight(self):
-        """Format string with default weight of 1.0."""
-        assert str(MediaType("*/*")) == "*/*; q=1.0"
-
-    def test_str__custom_weight(self):
-        """Format string with custom weight."""
-        assert str(MediaType("image/*", 0.6)) == "image/*; q=0.6"
-
-    def test_repr__description(self):
-        """Return descriptive representation."""
-        assert repr(MediaType("*/*")) == "MediaType: */*; q=1.0"
-
-    def test_eq__matching_values(self):
-        """Equal media types compare as equal."""
-        assert MediaType("*/*") == MediaType("*/*")
-
-    def test_eq__different_weights(self):
-        """Different weights make media types unequal."""
-        assert MediaType("*/*", 0.9) != MediaType("*/*")
-
-    valid_strings = [
-        ("*/*", MediaType("*/*")),
-        ("*/*; q=0.9", MediaType("*/*", 0.9)),
-        ("*/*; q=0", MediaType("*/*", 0.0)),
-        ("*/*; q=0.0", MediaType("*/*", 0.0)),
-        ("*/*; q=0.1", MediaType("*/*", 0.1)),
-        ("*/*; q=0.12", MediaType("*/*", 0.12)),
-        ("*/*; q=0.123", MediaType("*/*", 0.123)),
-        ("*/*; q=1.000", MediaType("*/*", 1.0)),
-        ("*/*; q=1", MediaType("*/*", 1.0)),
-        ("*/*;q=0.9", MediaType("*/*", 0.9)),
-        ("*/* ;q=0.9", MediaType("*/*", 0.9)),
-        ("*/* ; q=0.9", MediaType("*/*", 0.9)),
-        ("*/* ;   q=0.9", MediaType("*/*", 0.9)),
-        ("*/*;v=b3", MediaType("*/*")),
-        ("*/*; q=0.5; v=b3", MediaType("*/*", 0.5)),
-    ]
-
-    @pytest.mark.parametrize(("type", "expected"), valid_strings)
-    def test_from_string__valid(self, type, expected):
-        """Parse valid media type strings."""
-        assert MediaType.from_string(type) == expected
-
-    @pytest.mark.parametrize(
-        "mime_type",
-        [
-            "*/*;0.9",
-            'text/html;z=""',
-            "text/html; xxx",
-            "text/html;  =a",
-        ],
-    )
-    def test_from_string__invalid(self, mime_type):
-        """Raise ValueError for invalid media type strings."""
-        expected_error = f'"{mime_type}" is not a valid media type'
-        with pytest.raises(ValueError, match=re.escape(expected_error)) as e:
-            MediaType.from_string(mime_type)
-        assert expected_error in str(e.value)
-
-    def test_parse_header__default(self):
-        """Parse default accept header."""
-        assert list(MediaType.parse_header()) == [
-            MediaType("*/*"),
-        ]
-
-    def test_parse_header__multiple_types(self):
-        """Parse multiple types and sort by weight."""
-        assert list(
-            MediaType.parse_header(
-                "text/html; q=0.1, application/xhtml+xml; q=0.1 ,application/json"
-            )
-        ) == [
-            MediaType("application/json"),
-            MediaType("text/html", 0.1),
-            MediaType("application/xhtml+xml", 0.1),
-        ]
 
 
 class TestHealthCheckView:
@@ -1239,20 +1151,6 @@ class TestHealthCheckView:
         )
         response = middleware(view.request)
         assert response["Content-Security-Policy"] == "default-src https://example.com"
-
-    def test_abnf_escape(self):
-        assert HealthCheckView.abnf_escape("simple") == "simple"
-        assert (
-            HealthCheckView.abnf_escape(r"backslash\backslash")
-            == "backslash\\\\backslash"
-        )
-        assert HealthCheckView.abnf_escape('quote"test') == 'quote\\"test'
-        assert HealthCheckView.abnf_escape("line\nbreak") == "line\\nbreak"
-
-    def test_abnf_dumps(self):
-        assert HealthCheckView.abnf_dumps({"a": "b"}) == 'a="b"'
-        assert HealthCheckView.abnf_dumps({"a": "b", "c": "d"}) == 'a="b",c="d"'
-        assert HealthCheckView.abnf_dumps({"a": 'b"c'}) == 'a="b\\"c"'
 
 
 class TestHealthCheckViewCache:
